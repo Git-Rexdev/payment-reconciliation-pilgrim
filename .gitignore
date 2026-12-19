@@ -1,0 +1,28 @@
+# Challenge materials (kept local, not published)
+02-payment-reconciliation/
+00-READ-ME-FIRST.md
+
+# dependencies
+node_modules/
+
+# build output
+.next/
+out/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Prisma generated client (rebuilt by `prisma generate`)
+backend/src/generated/
+
+# env files: secrets are never committed; the templates are
+.env*
+!.env.example
+
+# platform / tooling
+.vercel
+.DS_Store
+*.pem
+*.log
