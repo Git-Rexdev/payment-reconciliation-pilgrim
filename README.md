@@ -36,6 +36,13 @@ npm run dev
 
 Tests: `cd backend && npm test && npm run test:e2e`
 
+Reconcile a folder of exports without a database (also how [`output/exceptions.csv`](output/exceptions.csv) is produced):
+
+```bash
+cd backend
+npm run recon -- ../02-payment-reconciliation/data --out ../output/exceptions.csv
+```
+
 ## API
 
 Every endpoint except `/health` needs the API key: `Authorization: Bearer <API_KEY>` (or `X-API-Key`).
@@ -46,6 +53,10 @@ Every endpoint except `/health` needs the API key: `Authorization: Bearer <API_K
 | POST | `/imports` | Upload CSVs (multipart, field `files`). Each file's type is detected from its columns |
 | GET | `/imports` | Recent import batches |
 | GET | `/imports/summary` | Rows loaded per source, with date ranges |
+| GET | `/recon/periods` | Months that have orders |
+| GET | `/recon/summary?period=2026-11` | Where the money went (expected → received), the bank tie-out, and exceptions by type |
+| GET | `/recon/exceptions?period=&type=&severity=&q=` | The prioritised exception list, filterable |
+| GET | `/recon/exceptions.csv?period=` | `exceptions.csv` in the brief's format |
 
 ```bash
 curl -H "Authorization: Bearer $API_KEY" \
