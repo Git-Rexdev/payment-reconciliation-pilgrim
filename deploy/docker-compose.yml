@@ -32,6 +32,7 @@ services:
       PORT: 4000
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       CORS_ORIGINS: ${CORS_ORIGINS}
+      API_KEY: ${API_KEY}
     # Published on localhost only: the outside world reaches it through Caddy.
     ports:
       - "127.0.0.1:4000:4000"

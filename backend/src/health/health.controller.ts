@@ -1,4 +1,5 @@
 import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
+import { Public } from '../auth/public.decorator.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 export interface HealthStatus {
@@ -13,6 +14,7 @@ export class HealthController {
 
   // 200 when the database answers, 503 when it doesn't, so Docker and
   // uptime checks can tell "API up but DB down" from "all good".
+  @Public()
   @Get()
   async check(): Promise<HealthStatus> {
     try {

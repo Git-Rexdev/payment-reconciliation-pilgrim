@@ -7,6 +7,9 @@ export default defineConfig({
     root: './',
     include: ['**/*.e2e-spec.ts'],
     // Env validation runs at import time; the database itself is mocked.
-    env: { DATABASE_URL: 'postgresql://test:test@localhost:5432/test' },
+    env: {
+      DATABASE_URL: 'postgresql://test:test@localhost:5432/test',
+      API_KEY: 'test-key-0123456789abcdef0123',
+    },
   },
 });
