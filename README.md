@@ -21,9 +21,10 @@ Requirements: Node 24, a PostgreSQL database.
 ```bash
 # backend (http://localhost:4000)
 cd backend
-cp .env.example .env          # set DATABASE_URL
+cp .env.example .env          # set DATABASE_URL and API_KEY
 npm install
-npx prisma generate
+npx prisma migrate deploy     # create the tables
+npm run seed -- ../02-payment-reconciliation/data   # load a folder of CSVs
 npm run start:dev
 
 # frontend (http://localhost:3000)
@@ -34,6 +35,25 @@ npm run dev
 ```
 
 Tests: `cd backend && npm test && npm run test:e2e`
+
+## API
+
+Every endpoint except `/health` needs the API key: `Authorization: Bearer <API_KEY>` (or `X-API-Key`).
+
+| Method | Path | What |
+|---|---|---|
+| GET | `/health` | 200 when the API and database are up, 503 when the database is down |
+| POST | `/imports` | Upload CSVs (multipart, field `files`). Each file's type is detected from its columns |
+| GET | `/imports` | Recent import batches |
+| GET | `/imports/summary` | Rows loaded per source, with date ranges |
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" \
+  -F files=@store_orders.csv -F files=@bank_statement.csv \
+  https://api.example.com/imports
+```
+
+Re-uploading a file is safe: rows with the same key (order id, payment id, settlement batch, AWB, bank line) replace the earlier copy.
 
 ## Deploy
 
