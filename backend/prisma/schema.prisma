@@ -1,4 +1,16 @@
-// Prisma 7 schema. Models are added in step 1 (ingestion).
+// Payment reconciliation schema (Prisma 7, PostgreSQL).
+//
+// Conventions
+// - Money is integer paise (Int). One row's amount stays far below the Int
+//   limit (₹2.1 crore); the running bank balance can exceed it, so it's BigInt.
+// - Instants are stored in UTC. Calendar dates from the files (settlement day,
+//   remittance day, bank posting day) are DATE columns.
+// - There are deliberately no foreign keys between source tables: the data
+//   contains payments for orders that don't exist, refunds for payments outside
+//   the export, and so on. Finding those gaps is the job, so the database
+//   accepts them and the reconciliation engine reports them.
+// - Every source row records the import file and line it came from, so each
+//   exception can point at its evidence.
 
 generator client {
   provider               = "prisma-client"
@@ -10,4 +22,203 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+enum FileKind {
+  STORE_ORDERS
+  RAZORPAY_PAYMENTS
+  CASHFREE_PAYMENTS
+  REFUNDS
+  CHARGEBACKS
+  RAZORPAY_SETTLEMENTS
+  CASHFREE_SETTLEMENTS
+  COD_REMITTANCES
+  BANK_STATEMENT
+}
+
+enum Gateway {
+  RAZORPAY
+  CASHFREE
+}
+
+enum OrderPaymentMethod {
+  PREPAID
+  COD
+  NONE
+}
+
+enum PaymentStatus {
+  CAPTURED
+  FAILED
+}
+
+enum RefundStatus {
+  PROCESSED
+  FAILED
+}
+
+enum DisputeStatus {
+  OPEN
+  WON
+  LOST
+}
+
+enum SettlementLineType {
+  PAYMENT
+  REFUND
+  ADJUSTMENT
+}
+
+// ---------- imports ----------
+
+model ImportBatch {
+  id        Int          @id @default(autoincrement())
+  createdAt DateTime     @default(now())
+  source    String // "upload" or "seed"
+  files     ImportFile[]
+}
+
+model ImportFile {
+  id           Int         @id @default(autoincrement())
+  batchId      Int
+  batch        ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  filename     String
+  kind         FileKind? // null when the file wasn't recognised
+  sha256       String
+  rowsImported Int
+  rowsRejected Int
+  // { errors: RowIssue[], warnings: RowIssue[] }, capped so one bad file can't bloat the row
+  issues       Json
+  createdAt    DateTime    @default(now())
+
+  @@index([batchId])
+}
+
+// ---------- source data ----------
+
+model Order {
+  orderId           String             @id
+  placedAt          DateTime
+  customerEmail     String?
+  subtotalPaise     Int
+  discountPaise     Int
+  shippingPaise     Int
+  totalPaise        Int
+  paymentMethod     OrderPaymentMethod
+  gateway           Gateway?
+  // Store vocabulary (paid, pending, refunded, partially_refunded, ...) kept as
+  // text so a new status in next month's export doesn't block the import.
+  financialStatus   String
+  fulfillmentStatus String?
+  deliveryStatus    String?
+  deliveredAt       DateTime?
+  tags              String[]
+  importFileId      Int
+  sourceLine        Int
+
+  @@index([placedAt])
+}
+
+/// One payment attempt as reported by a gateway's payments export.
+model Payment {
+  id           Int           @id @default(autoincrement())
+  gateway      Gateway
+  paymentId    String
+  orderRef     String // order id passed to the gateway; may not exist in the store
+  amountPaise  Int
+  status       PaymentStatus
+  method       String?
+  feePaise     Int
+  taxPaise     Int
+  attemptedAt  DateTime
+  importFileId Int
+  sourceLine   Int
+
+  @@unique([gateway, paymentId])
+  @@index([orderRef])
+}
+
+model Refund {
+  refundId     String       @id
+  gateway      Gateway
+  orderId      String
+  paymentId    String
+  amountPaise  Int
+  status       RefundStatus
+  createdAt    DateTime
+  importFileId Int
+  sourceLine   Int
+
+  @@index([orderId])
+  @@index([paymentId])
+}
+
+model Dispute {
+  disputeId    String        @id
+  gateway      Gateway
+  paymentId    String
+  amountPaise  Int
+  reason       String?
+  status       DisputeStatus
+  openedOn     DateTime      @db.Date
+  importFileId Int
+  sourceLine   Int
+
+  @@index([paymentId])
+}
+
+/// One item in a gateway payout batch. A batch (settlementId) reaches the bank
+/// as a single transfer identified by its UTR.
+model SettlementLine {
+  id           Int                @id @default(autoincrement())
+  gateway      Gateway
+  settlementId String
+  type         SettlementLineType
+  entityId     String // payment id, refund id or dispute id
+  amountPaise  Int // refunds and adjustments are negative
+  feePaise     Int
+  taxPaise     Int
+  settledOn    DateTime           @db.Date
+  utr          String
+  importFileId Int
+  sourceLine   Int
+
+  @@index([gateway, settlementId])
+  @@index([entityId])
+  @@index([utr])
+}
+
+model CodRemittance {
+  awb            String   @id
+  courier        String
+  orderId        String
+  collectedPaise Int
+  remittedPaise  Int
+  remittanceRef  String // one batch transfer to the bank
+  remittedOn     DateTime @db.Date
+  importFileId   Int
+  sourceLine     Int
+
+  @@index([orderId])
+  @@index([remittanceRef])
+}
+
+model BankTransaction {
+  id           Int      @id @default(autoincrement())
+  // Bank lines have no id of their own; hash of date, narration, amounts and
+  // running balance, so re-importing the same statement doesn't duplicate rows.
+  fingerprint  String   @unique
+  postedOn     DateTime @db.Date
+  narration    String
+  creditPaise  Int // can be negative: a payout batch whose deductions exceeded its payments
+  debitPaise   Int
+  balancePaise BigInt
+  channel      String? // NEFT, IMPS, RTGS, ACH
+  reference    String? // UTR or remittance ref from the narration, when present
+  counterparty String?
+  importFileId Int
+  sourceLine   Int
+
+  @@index([reference])
+  @@index([postedOn])
 }
