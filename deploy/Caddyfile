@@ -1,0 +1,13 @@
+# Used when Caddy runs inside this compose stack (--profile caddy).
+# Caddy gets and renews the HTTPS certificate for API_DOMAIN automatically.
+{$API_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy backend:4000
+}
+
+# If Caddy already runs on the VPS host instead, add this to the host Caddyfile:
+#
+# api.example.com {
+# 	encode zstd gzip
+# 	reverse_proxy 127.0.0.1:4000
+# }
