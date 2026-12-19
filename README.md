@@ -1,0 +1,52 @@
+# Payment reconciliation
+
+Matches a month of store orders against gateway payments (Razorpay, Cashfree), settlements,
+refunds, chargebacks, courier COD remittances and the bank statement, so finance can see at
+any time what should have come in, what did, what is still on its way, and every exception.
+
+See [BUILD_LOG.md](BUILD_LOG.md) for how it works and why it was built this way.
+
+## Layout
+
+| Folder | What | Runs on |
+|---|---|---|
+| [`frontend/`](frontend) | Next.js 16 dashboard (App Router, Tailwind) | Vercel |
+| [`backend/`](backend) | NestJS 12 API, Prisma 7, PostgreSQL | VPS (Docker) |
+| [`deploy/`](deploy) | Docker Compose (Postgres + API) and Caddy for HTTPS | VPS |
+
+## Local development
+
+Requirements: Node 24, a PostgreSQL database.
+
+```bash
+# backend (http://localhost:4000)
+cd backend
+cp .env.example .env          # set DATABASE_URL
+npm install
+npx prisma generate
+npm run start:dev
+
+# frontend (http://localhost:3000)
+cd frontend
+cp .env.example .env.local    # NEXT_PUBLIC_API_URL=http://localhost:4000
+npm install
+npm run dev
+```
+
+Tests: `cd backend && npm test && npm run test:e2e`
+
+## Deploy
+
+**API (VPS):** point a DNS A record (e.g. `api.example.com`) at the VPS, then:
+
+```bash
+cd deploy
+cp .env.example .env                           # fill in passwords, domain, Vercel URL
+docker compose --profile caddy up -d --build   # or without --profile if the host already runs Caddy
+curl https://api.example.com/health            # {"status":"ok","db":"up",...}
+```
+
+**Dashboard (Vercel):** import the repo, set Root Directory to `frontend`, and set
+`NEXT_PUBLIC_API_URL` to the API's HTTPS URL.
+
+Secrets live only in environment variables (`.env` files are git-ignored).
