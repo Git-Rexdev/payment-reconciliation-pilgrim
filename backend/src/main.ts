@@ -1,5 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
+import { AlertsService } from './alerts/alerts.service.js';
 import { AppModule } from './app.module.js';
 import type { Env } from './config/env.js';
 
@@ -21,5 +22,8 @@ async function bootstrap() {
   // Caddy reaches it inside Docker and "localhost" (often ::1 first) is fast.
   // Binding 0.0.0.0 made each request to localhost wait ~2 s on Windows.
   await app.listen(config.get('PORT', { infer: true }));
+
+  // Slack alerts: start the outbox sender and catch up on anything missed while down.
+  app.get(AlertsService).start();
 }
 await bootstrap();

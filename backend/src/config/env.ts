@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+// An unset variable, or one set to nothing (Docker Compose passes `X=` as "").
+const optional = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
+
 // Every setting the API reads, checked once at startup so a missing or
 // malformed secret fails the boot instead of a request at 2 a.m.
 const envSchema = z.object({
@@ -14,6 +18,11 @@ const envSchema = z.object({
   API_KEY: z.string().min(24, 'must be at least 24 characters (try: openssl rand -hex 24)'),
   // Shared with the payment gateway, which signs every webhook body with it (HMAC-SHA256).
   WEBHOOK_SECRET: z.string().min(16, 'must be at least 16 characters (try: openssl rand -hex 24)'),
+  // Slack incoming webhook for alerts (a secret: whoever has it can post to the
+  // channel). Optional: without it, alerts are recorded but not sent.
+  SLACK_WEBHOOK_URL: optional(z.url({ protocol: /^https?$/ })),
+  // Where the dashboard lives, so Slack messages can link to it.
+  DASHBOARD_URL: optional(z.url({ protocol: /^https?$/ }).transform((url) => url.replace(/\/+$/, ''))),
 });
 
 export type Env = z.infer<typeof envSchema>;

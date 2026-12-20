@@ -3,6 +3,7 @@
 import { NestFactory } from '@nestjs/core';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { AlertsService } from '../alerts/alerts.service.js';
 import { AppModule } from '../app.module.js';
 import { IngestService } from '../ingest/ingest.service.js';
 
@@ -39,6 +40,9 @@ try {
   for (const f of summary.files) {
     for (const e of f.errors.slice(0, 5)) console.error(`${f.filename}:${e.line ?? '-'} ${e.message}`);
   }
+  // Queued only: the running API server posts them to Slack within a minute.
+  const queued = await app.get(AlertsService).checkExceptions();
+  console.log(queued ? `Queued ${queued} Slack alert(s): the exception list changed.` : 'Exception list unchanged since the last alert.');
 } finally {
   await app.close();
 }

@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { AlertsService } from '../alerts/alerts.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { FILE_KIND_LABELS } from './file-kinds.js';
@@ -53,7 +54,10 @@ function groupBy<T, K>(items: T[], key: (item: T) => K): Map<K, T[]> {
 export class IngestService {
   private readonly logger = new Logger(IngestService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly alerts: AlertsService,
+  ) {}
 
   /**
    * Imports a set of files. Each file is parsed, then written in its own
@@ -61,12 +65,18 @@ export class IngestService {
    * others. Re-importing a file is safe; its rows replace the earlier copies.
    */
   async importFiles(files: UploadedCsv[], source: 'upload' | 'seed'): Promise<ImportSummary> {
-    const batch = await this.prisma.importBatch.create({ data: { source } });
-    const summaries: ImportedFileSummary[] = [];
-    for (const file of files) {
-      summaries.push(await this.importOne(batch.id, parseFile(file.filename, file.content)));
+    // Alerts hold off until the whole set is in, then look for new exceptions.
+    this.alerts.importStarted();
+    try {
+      const batch = await this.prisma.importBatch.create({ data: { source } });
+      const summaries: ImportedFileSummary[] = [];
+      for (const file of files) {
+        summaries.push(await this.importOne(batch.id, parseFile(file.filename, file.content)));
+      }
+      return { batchId: batch.id, createdAt: batch.createdAt, files: summaries };
+    } finally {
+      this.alerts.importFinished();
     }
-    return { batchId: batch.id, createdAt: batch.createdAt, files: summaries };
   }
 
   private async importOne(batchId: number, parsed: ParsedFile): Promise<ImportedFileSummary> {

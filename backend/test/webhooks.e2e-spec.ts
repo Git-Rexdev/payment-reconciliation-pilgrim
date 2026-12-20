@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
+import type { MockInstance } from 'vitest';
+import { AlertsService } from './../src/alerts/alerts.service.js';
 import { AppModule } from './../src/app.module.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
 import { sign } from './../src/webhooks/signature.js';
@@ -24,6 +26,10 @@ describe('POST /webhooks/payments (e2e)', () => {
     $disconnect: vi.fn(),
   };
 
+  // Alert triggers: a new event or a rejection asks for a check later.
+  let eventStored: MockInstance;
+  let rejected: MockInstance;
+
   beforeEach(async () => {
     vi.resetAllMocks();
     prisma.webhookEvent.createMany.mockResolvedValue({ count: 1 });
@@ -33,6 +39,9 @@ describe('POST /webhooks/payments (e2e)', () => {
       .compile();
     app = moduleRef.createNestApplication({ rawBody: true }); // as in main.ts
     await app.init();
+    const alerts = app.get(AlertsService);
+    eventStored = vi.spyOn(alerts, 'webhookEventStored');
+    rejected = vi.spyOn(alerts, 'webhookRejected');
   });
 
   afterEach(() => app.close());
@@ -63,6 +72,7 @@ describe('POST /webhooks/payments (e2e)', () => {
       occurredAt: new Date('2026-10-31T18:32:18.564Z'),
       error: null,
     });
+    expect(eventStored).toHaveBeenCalledTimes(1); // check for new exceptions once things settle
   });
 
   it('acknowledges a repeat with 200 but only counts it', async () => {
@@ -72,6 +82,7 @@ describe('POST /webhooks/payments (e2e)', () => {
     expect(prisma.webhookEvent.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ deliveries: { increment: 1 } }) }),
     );
+    expect(eventStored).not.toHaveBeenCalled(); // nothing new to look at
   });
 
   it('gives a repeat under a new id the same fingerprint, so it is caught too', async () => {
@@ -89,6 +100,8 @@ describe('POST /webhooks/payments (e2e)', () => {
     expect(prisma.webhookRejection.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ reason: 'bad_signature', claimedEventId: 'evt_forged_000001' }),
     });
+    expect(rejected).toHaveBeenCalledTimes(1); // reported to Slack
+    expect(eventStored).not.toHaveBeenCalled();
   });
 
   it('turns away an unsigned or malformed request with 401', async () => {

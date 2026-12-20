@@ -267,6 +267,70 @@ model WebhookRejection {
   claimedEventId String?
   bodySha256     String?
   bodyBytes      Int
+  // The Slack alert that reported it; null until one has.
+  alertId        Int?
+  alert          Alert?   @relation(fields: [alertId], references: [id], onDelete: SetNull)
 
   @@index([receivedAt])
+  @@index([alertId])
+}
+
+// ---------- Slack alerts ----------
+
+enum AlertKind {
+  EXCEPTIONS_CHANGED // new exceptions, or alerted ones that newer data has cleared
+  WEBHOOKS_REJECTED
+  TEST
+}
+
+enum AlertStatus {
+  PENDING // waiting to be sent, or to be tried again
+  SENT
+  FAILED // Slack refused it, or it failed too many times
+  SKIPPED // Slack isn't configured, so it was recorded but not sent
+}
+
+// Outbox of Slack messages. Each row is written in the same transaction that
+// records what it reports, so nothing is alerted twice or lost if Slack is
+// down; a sender posts the rows and retries failures with a growing delay.
+model Alert {
+  id            Int                @id @default(autoincrement())
+  kind          AlertKind
+  status        AlertStatus        @default(PENDING)
+  // One line: the Slack notification text and the dashboard's description.
+  summary       String
+  // The exact Slack payload, so a retry sends the same message.
+  message       Json
+  attempts      Int                @default(0)
+  nextAttemptAt DateTime           @default(now())
+  lastError     String?
+  createdAt     DateTime           @default(now())
+  sentAt        DateTime?
+  exceptions    AlertedException[]
+  rejections    WebhookRejection[]
+
+  @@index([status, nextAttemptAt])
+}
+
+// Every exception that has been alerted, so each one is reported once. The id
+// is stable across runs (type plus what it's about), so new data that leaves an
+// exception in place doesn't raise it again. When newer data explains it (a
+// webhook confirms the payment, the bank credit arrives) it's marked cleared
+// and that's reported too; if it comes back, it's raised again.
+model AlertedException {
+  period      String // e.g. 2026-11
+  exceptionId String
+  // What it was, to say what cleared once it's gone from the results.
+  type        String
+  orderId     String?
+  reference   String?
+  amountPaise Int
+  // The alert that last raised it.
+  alertId     Int
+  alert       Alert     @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  clearedAt   DateTime?
+
+  @@id([period, exceptionId])
+  @@index([alertId])
 }

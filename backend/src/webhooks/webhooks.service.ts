@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
+import { AlertsService } from '../alerts/alerts.service.js';
 import type { Env } from '../config/env.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -79,6 +80,7 @@ export class WebhooksService {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly alerts: AlertsService,
     config: ConfigService<Env, true>,
   ) {
     this.secret = config.get('WEBHOOK_SECRET', { infer: true });
@@ -147,6 +149,8 @@ export class WebhooksService {
       });
       return { status: 'duplicate', eventId: body.id };
     }
+    // New information: look for new exceptions once the burst settles.
+    if (!error) this.alerts.webhookEventStored();
     return error ? { status: 'accepted', eventId: body.id, warning: error } : { status: 'accepted', eventId: body.id };
   }
 
@@ -216,5 +220,6 @@ export class WebhooksService {
         bodyBytes: rawBody?.length ?? 0,
       },
     });
+    this.alerts.webhookRejected();
   }
 }
