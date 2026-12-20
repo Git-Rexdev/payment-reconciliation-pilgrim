@@ -144,3 +144,23 @@ needs to reach it and no CORS setting is involved.
 
 Secrets live only in environment variables (`.env` files are git-ignored): the API key, the webhook secret and
 the Slack webhook URL. Reviewers get the API key and the webhook secret through the submission portal, never the repo.
+
+**Starting over with an empty database** (for example before a demo or a different month's files): this empties
+every table but keeps the migration history, so the schema stays as it is.
+
+```bash
+cd deploy
+docker compose stop backend
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' <<'SQL'
+TRUNCATE "ImportBatch", "ImportFile", "Order", "Payment", "Refund", "Dispute",
+         "SettlementLine", "CodRemittance", "BankTransaction",
+         "WebhookEvent", "WebhookRejection", "Alert", "AlertedException"
+  RESTART IDENTITY CASCADE;
+SQL
+docker compose start backend
+```
+
+The backend is stopped first because it caches reconciliation results in memory, keyed by the highest import and
+webhook ids, and `RESTART IDENTITY` makes those ids start again from 1. Restarting clears the cache. Since the alert
+tables are emptied too, the next upload posts its exceptions to Slack as new. Don't use `docker compose down -v` for
+this: it would also delete Caddy's certificate volumes.
