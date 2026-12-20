@@ -138,6 +138,9 @@ docker compose --profile caddy up -d --build   # or without --profile if the hos
 curl https://api.example.com/health            # {"status":"ok","db":"up",...}
 ```
 
+If the VPS already runs Caddy for other apps, leave out `--profile caddy`, set `API_HOST_PORT` in `.env` to a free
+loopback port, and add the site block from the bottom of [deploy/Caddyfile](deploy/Caddyfile) to the host's Caddyfile.
+
 **Dashboard (Vercel):** import the repo, set Root Directory to `frontend`, and set
 `API_URL` to the API's HTTPS URL. Only the dashboard's server calls the API, so the browser never
 needs to reach it and no CORS setting is involved.

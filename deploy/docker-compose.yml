@@ -5,6 +5,10 @@
 #   docker compose up -d --build                  # VPS already runs Caddy on the host
 #   docker compose --profile caddy up -d --build  # let this stack run Caddy
 
+# A fixed project name, so containers and volumes can't clash with another
+# app on the same VPS whose compose file also sits in a folder called deploy.
+name: pilgrim-recon
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -38,8 +42,9 @@ services:
       SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
       DASHBOARD_URL: ${DASHBOARD_URL:-}
     # Published on localhost only: the outside world reaches it through Caddy.
+    # API_HOST_PORT picks the host port when 4000 is taken by another app.
     ports:
-      - "127.0.0.1:4000:4000"
+      - "127.0.0.1:${API_HOST_PORT:-4000}:4000"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

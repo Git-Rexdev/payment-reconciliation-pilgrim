@@ -5,7 +5,8 @@
 	reverse_proxy backend:4000
 }
 
-# If Caddy already runs on the VPS host instead, add this to the host Caddyfile:
+# If Caddy already runs on the VPS host instead, add this to the host Caddyfile
+# (4000 being API_HOST_PORT from .env):
 #
 # api.example.com {
 # 	encode zstd gzip
