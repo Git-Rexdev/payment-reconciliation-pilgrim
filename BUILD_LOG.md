@@ -51,6 +51,10 @@ Events are never applied on arrival. The engine reads the stored set and works o
 
 The webhooks are what tie 22 early-1-November payouts to their orders (the Razorpay export misses those payments), and they show captures the same day, before any month-end file.
 
+### Dashboard
+
+A Next.js app with five pages: an overview (received against expected, where the money went, the bank tie-out, exceptions by type, webhook health), the exception list with filters and the CSV download, an order page, imports and webhooks. The order page is where "why does the system think so" gets answered: every record about the order (store row, payment attempts, refunds, disputes, payout lines, the payout's bank credit, COD remittance, webhook events) with the file and line it came from, next to the exception's explanation. For example, PG101533's payment is in no export, but its webhook and payout line are there, and the payout's bank credit matches to the paisa.
+
 ## Key decisions
 
 | Decision | Options considered | Chosen, and why |
@@ -74,6 +78,9 @@ The webhooks are what tie 22 early-1-November payouts to their orders (the Razor
 | One engine for files and database | Separate code paths; one pure function | One pure function. The API feeds it from Postgres, the CLI from CSV files; on November both produce a byte-identical `exceptions.csv` |
 | `exceptions.csv` encoding | UTF-8 with ₹; ASCII | ASCII ("Rs 1,234.50"): a script reading it with a default Windows encoding would otherwise fail on ₹ |
 | Access control | Open API; login system; API key | One API key (`Authorization: Bearer`), compared in constant time. Everything except `/health` and the webhook receiver needs it; the receiver checks the gateway's signature instead |
+| Dashboard sign-in | Browser keeps the API key and calls the API; user accounts; the dashboard's server holds the key | The server holds it: you sign in with the API key, it's checked against the API, then kept in an httpOnly cookie that page scripts can't read. Pages fetch on the server, so the key never reaches browser JavaScript and the API needs no CORS. User accounts would be the next step for a real team |
+| Dashboard rendering | Client-side fetching; server components | Server components, each page's data streaming in behind a loading placeholder (Next.js Cache Components). Filters are plain GET forms, so links to a filtered list can be shared |
+| Showing where the money went | Waterfall chart; table; one bar per bucket | One row per bucket in waterfall order, each with its figure and a bar for its share. Exact rupees matter more than shape here, and every number is readable without hovering. Received is the one accent colour; stuck money is the one warning colour, with a label |
 | Webhook receiver | `@nestjs/webhooks`; written by hand | By hand: a signature check of a dozen lines and a receive method of about 70. Nest's package has no scheme for a plain hex HMAC in `X-Signature` (I'd have written that part anyway), needs `@nestjs/outbox` with a Postgres store for de-duplication, and doesn't handle ordering. Verification is the part being assessed, so it should be code I can explain line by line |
 | De-duplicating webhooks | Event id only; id or content | Either: the unique event id, or a unique hash of type + time + data. A gateway re-sending an event under a new id (or the emitter run with another `--seed`) is still one event |
 | Out-of-order webhooks | Update a payment's state on arrival; keep every event and decide at reconciliation time | Keep every event; the engine derives each payment's final state from all of them, ordered by event time. Arrival order can't change the answer, and a mistaken rule can be fixed without losing data |
@@ -155,6 +162,7 @@ Implemented and tested, though November has none: a payout line differing from i
 
 - The first full webhook replay ran at one event every 2 seconds. The API listened on `0.0.0.0` (IPv4 only), and on Windows `localhost` tries IPv6 first and waits about 2 s before falling back. Listening without a host (IPv6 and IPv4) took it to 3,740 requests in 90 s.
 - My first "arrived out of order" count said 287 of the first 300 events. The emitter had delivered one repeat of a 30 Nov event early, and the count flagged every event after it. It now counts the fewest events that must be moved to restore time order (a longest-increasing-subsequence calculation), which gives 1 in that case.
+- The first dashboard build failed: with Cache Components, anything that reads the request (here, the nav bar's "current page" highlight reading the URL) must sit inside a `<Suspense>` boundary. The highlight is now its own small component, with the plain links as its fallback.
 - `prisma migrate dev` failed against the local Prisma Postgres server (P3005, "schema not empty"), because that server uses the same database as its shadow copy. The migration was generated with `prisma migrate diff` from the old and new schema instead, and checked with `migrate deploy` on an empty database.
 
 ## What's missing or fragile, and what's next

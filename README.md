@@ -29,10 +29,12 @@ npm run start:dev
 
 # frontend (http://localhost:3000)
 cd frontend
-cp .env.example .env.local    # NEXT_PUBLIC_API_URL=http://localhost:4000
+cp .env.example .env.local    # API_URL=http://localhost:4000
 npm install
 npm run dev
 ```
+
+Open http://localhost:3000 and sign in with the API key.
 
 Tests: `cd backend && npm test && npm run test:e2e`
 
@@ -58,6 +60,7 @@ The webhook receiver instead checks the gateway's signature.
 | GET | `/recon/summary?period=2026-11` | Where the money went (expected → received), the bank tie-out, and exceptions by type |
 | GET | `/recon/exceptions?period=&type=&severity=&q=` | The prioritised exception list, filterable |
 | GET | `/recon/exceptions.csv?period=` | `exceptions.csv` in the brief's format |
+| GET | `/recon/orders/:orderId` | Everything about one order (payments, refunds, payouts, bank credits, COD, webhooks), each row with its source file and line, plus its exceptions |
 | POST | `/webhooks/payments` | Gateway events. No API key: `X-Signature` must be the hex HMAC-SHA256 of the raw body with `WEBHOOK_SECRET`. 200 for new and repeated events, 401 for a bad signature |
 | GET | `/webhooks/summary` | Events stored, repeated deliveries, late arrivals, rejected requests |
 | GET | `/webhooks/events?q=&type=&limit=` | Latest events; `q` is an order, payment, refund or event id |
@@ -83,6 +86,18 @@ curl -H "Authorization: Bearer $API_KEY" https://api.example.com/webhooks/summar
 Expect every event stored once, the repeats counted but not applied, and one forged event rejected.
 Locally, use `http://localhost:4000/webhooks/payments`.
 
+## Dashboard
+
+Sign in with the API key. It is kept in an httpOnly cookie, and only the dashboard's server sends it to the API.
+
+| Page | What |
+|---|---|
+| Overview | Received vs expected, where the money went, the bank tie-out, exceptions by type, webhook health; pick the month |
+| Exceptions | The prioritised list with filters (issue, severity, search) and the `exceptions.csv` download |
+| Order (click any order id) | Every record about that order, each with its source file and line, and why it was flagged |
+| Imports | Upload CSVs (type detected from columns), what's loaded, recent imports |
+| Webhooks | Events stored, repeats, late arrivals, rejected requests, searchable event log |
+
 ## Deploy
 
 **API (VPS):** point a DNS A record (e.g. `api.example.com`) at the VPS, then:
@@ -95,7 +110,8 @@ curl https://api.example.com/health            # {"status":"ok","db":"up",...}
 ```
 
 **Dashboard (Vercel):** import the repo, set Root Directory to `frontend`, and set
-`NEXT_PUBLIC_API_URL` to the API's HTTPS URL.
+`API_URL` to the API's HTTPS URL. Only the dashboard's server calls the API, so the browser never
+needs to reach it and no CORS setting is involved.
 
 Secrets live only in environment variables (`.env` files are git-ignored). Reviewers get the API key and the
 webhook secret through the submission portal, never the repo.
