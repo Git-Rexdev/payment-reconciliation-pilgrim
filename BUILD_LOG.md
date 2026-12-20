@@ -38,6 +38,19 @@ For one month (orders placed in that IST calendar month), the engine follows eve
 
 **In transit or a problem?** Money that hasn't arrived is "in transit" until its window passes, then it becomes an exception. Windows come from the data: Razorpay pays out 2 days after capture and Cashfree 1 day after (every November payout matched that exactly), plus 2 days' grace; payouts reach the bank the same day (+1 day's grace); couriers remit within 10 days of delivery. "Today" is the last date the files cover (9 Dec 2026), not the wall clock, so the same files always give the same answer.
 
+### Webhooks
+
+`POST /webhooks/payments` does four things, in this order, and nothing else:
+
+1. **Check the signature** (HMAC-SHA256 of the raw bytes with `WEBHOOK_SECRET`, compared in constant time). Until it passes, nothing in the request is trusted: a forged event gets 401, and only its claimed id and a hash of its body are logged.
+2. **Parse the bytes that were signed**, not the framework's re-parsed copy. The `X-Event-Id` header isn't covered by the signature, so the id comes from the body, and a header that disagrees is rejected.
+3. **Store the event once.** The id is unique, and so is a hash of the event's content (type, time, data), so a repeat is caught whether it carries the same id or a new one. A repeat gets 200 and only increments a counter, so the gateway stops retrying.
+4. **Answer 200.** Nothing is computed during the request, so the gateway gets its answer straight away.
+
+Events are never applied on arrival. The engine reads the stored set and works out each payment's final state from it: a capture is final (a failed payment can be captured late, a captured one can't fail), and otherwise the latest event by its own timestamp wins. That depends only on which events exist, not on the order or the number of times they arrived.
+
+The webhooks are what tie 22 early-1-November payouts to their orders (the Razorpay export misses those payments), and they show captures the same day, before any month-end file.
+
 ## Key decisions
 
 | Decision | Options considered | Chosen, and why |
@@ -60,7 +73,12 @@ For one month (orders placed in that IST calendar month), the engine follows eve
 | Chargebacks | Ignore (they're explained deductions); list lost and open ones | List lost (money gone) and open (money held, and a response is due); a won dispute appears only if it was wrongly deducted |
 | One engine for files and database | Separate code paths; one pure function | One pure function. The API feeds it from Postgres, the CLI from CSV files; on November both produce a byte-identical `exceptions.csv` |
 | `exceptions.csv` encoding | UTF-8 with ₹; ASCII | ASCII ("Rs 1,234.50"): a script reading it with a default Windows encoding would otherwise fail on ₹ |
-| Access control | Open API; login system; API key | One API key (`Authorization: Bearer`), compared in constant time. Everything except `/health` (and, later, the HMAC-signed webhook endpoint) needs it |
+| Access control | Open API; login system; API key | One API key (`Authorization: Bearer`), compared in constant time. Everything except `/health` and the webhook receiver needs it; the receiver checks the gateway's signature instead |
+| Webhook receiver | `@nestjs/webhooks`; written by hand | By hand: a signature check of a dozen lines and a receive method of about 70. Nest's package has no scheme for a plain hex HMAC in `X-Signature` (I'd have written that part anyway), needs `@nestjs/outbox` with a Postgres store for de-duplication, and doesn't handle ordering. Verification is the part being assessed, so it should be code I can explain line by line |
+| De-duplicating webhooks | Event id only; id or content | Either: the unique event id, or a unique hash of type + time + data. A gateway re-sending an event under a new id (or the emitter run with another `--seed`) is still one event |
+| Out-of-order webhooks | Update a payment's state on arrival; keep every event and decide at reconciliation time | Keep every event; the engine derives each payment's final state from all of them, ordered by event time. Arrival order can't change the answer, and a mistaken rule can be fixed without losing data |
+| Genuine but unusable webhooks (unknown type, missing field) | 4xx; store and acknowledge | Store with the error, answer 200, and leave it out of reconciliation. A 4xx would be retried for ever, and the event is kept for a human to look at |
+| Replay window on webhooks | Reject events older than a few minutes; don't | Don't: the body's `created_at` is when the payment happened, not when the request was sent, and the emitter replays a whole month. A replayed genuine request is harmless anyway: it's a repeat, so only a counter moves |
 
 ## Cases handled
 
@@ -109,6 +127,20 @@ Also handled, and deliberately **not** flagged:
 - **Negative payout credits** (refunds and disputes exceeding payments), matched like any other.
 - **Unrelated bank lines** (salary, GST, ads, vendors): never matched, never flagged.
 
+### Webhook delivery (`webhook_emitter.py` against the API)
+
+| Case | How it's handled | Result on the November replay |
+|---|---|---|
+| Forged event (`evt_forged_000001`, signed with another secret) | 401, logged as a rejection, never stored | Rejected; reconciliation unaffected |
+| Same event delivered twice | Unique event id: 200, counted, not applied again | 120 repeats counted, 3,619 events stored (one per line of `webhook_events.jsonl`) |
+| Same event under a new id (emitter re-run with `--seed 8`) | Unique content hash | All 3,739 genuine requests recognised as repeats; still 3,619 events |
+| Events out of order | Final state derived from all events by event time | 229 arrived out of order (the fewest that must be moved to restore order); same result |
+| Body changed after signing, or JSON re-formatted | The signature is checked on the exact bytes | 401 (unit tests) |
+| `X-Event-Id` header different from the body's id | 400; the header isn't signed | Tested |
+| A capture after a failure, or a "failed" after a capture | A capture is final; otherwise the latest event wins | Tested both ways round |
+
+After the replay the database gives the same answer as the files: 53 exceptions, tied out to the paisa, and `/recon/exceptions.csv` is byte-identical to `output/exceptions.csv`. A test shuffles the real events and repeats every 30th; the exceptions are unchanged.
+
 Implemented and tested, though November has none: a payout line differing from its payment, a payout including an unknown payment, unexplained deductions, a refund the gateway never deducted, export and webhook disagreeing, COD collected differing from the order total, COD remittance missing or short in the bank, a won dispute still deducted, and an unexplained bank credit.
 
 ## What didn't work, and where I corrected the AI
@@ -121,9 +153,17 @@ Implemented and tested, though November has none: a payout line differing from i
 
 - The first `exceptions.csv` had ₹ in its explanations. Printing it in a Windows terminal failed on the character, which showed a grader's script could hit the same thing, so the CSV is now ASCII (with a test).
 
+- The first full webhook replay ran at one event every 2 seconds. The API listened on `0.0.0.0` (IPv4 only), and on Windows `localhost` tries IPv6 first and waits about 2 s before falling back. Listening without a host (IPv6 and IPv4) took it to 3,740 requests in 90 s.
+- My first "arrived out of order" count said 287 of the first 300 events. The emitter had delivered one repeat of a 30 Nov event early, and the count flagged every event after it. It now counts the fewest events that must be moved to restore time order (a longest-increasing-subsequence calculation), which gives 1 in that case.
+- `prisma migrate dev` failed against the local Prisma Postgres server (P3005, "schema not empty"), because that server uses the same database as its shadow copy. The migration was generated with `prisma migrate diff` from the old and new schema instead, and checked with `migrate deploy` on an empty database.
+
 ## What's missing or fragile, and what's next
 
-_TODO._
+- **Rejected webhooks are logged without a limit.** Someone flooding the endpoint with bad signatures fills the rejections table. Next: rate-limit the route in Caddy.
+- **Rotating the webhook secret** means changing `WEBHOOK_SECRET` and restarting, with a short gap where the old and new secrets don't both work. Next: accept a list of secrets during the change-over.
+- **The dashboard re-runs reconciliation** (about 1 s) after every new webhook. That's fine at this volume; with many events per minute it should re-run on a timer instead.
+
+_More in step 6._
 
 ## Running cost
 

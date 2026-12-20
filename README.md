@@ -21,7 +21,7 @@ Requirements: Node 24, a PostgreSQL database.
 ```bash
 # backend (http://localhost:4000)
 cd backend
-cp .env.example .env          # set DATABASE_URL and API_KEY
+cp .env.example .env          # set DATABASE_URL, API_KEY and WEBHOOK_SECRET
 npm install
 npx prisma migrate deploy     # create the tables
 npm run seed -- ../02-payment-reconciliation/data   # load a folder of CSVs
@@ -45,7 +45,8 @@ npm run recon -- ../02-payment-reconciliation/data --out ../output/exceptions.cs
 
 ## API
 
-Every endpoint except `/health` needs the API key: `Authorization: Bearer <API_KEY>` (or `X-API-Key`).
+Every endpoint except `/health` and the webhook receiver needs the API key: `Authorization: Bearer <API_KEY>` (or `X-API-Key`).
+The webhook receiver instead checks the gateway's signature.
 
 | Method | Path | What |
 |---|---|---|
@@ -57,6 +58,10 @@ Every endpoint except `/health` needs the API key: `Authorization: Bearer <API_K
 | GET | `/recon/summary?period=2026-11` | Where the money went (expected → received), the bank tie-out, and exceptions by type |
 | GET | `/recon/exceptions?period=&type=&severity=&q=` | The prioritised exception list, filterable |
 | GET | `/recon/exceptions.csv?period=` | `exceptions.csv` in the brief's format |
+| POST | `/webhooks/payments` | Gateway events. No API key: `X-Signature` must be the hex HMAC-SHA256 of the raw body with `WEBHOOK_SECRET`. 200 for new and repeated events, 401 for a bad signature |
+| GET | `/webhooks/summary` | Events stored, repeated deliveries, late arrivals, rejected requests |
+| GET | `/webhooks/events?q=&type=&limit=` | Latest events; `q` is an order, payment, refund or event id |
+| GET | `/webhooks/rejections` | Latest rejected requests (forged or malformed) |
 
 ```bash
 curl -H "Authorization: Bearer $API_KEY" \
@@ -66,13 +71,25 @@ curl -H "Authorization: Bearer $API_KEY" \
 
 Re-uploading a file is safe: rows with the same key (order id, payment id, settlement batch, AWB, bank line) replace the earlier copy.
 
+### Webhooks
+
+Replay the month's gateway events with the challenge's emitter, using the same secret as the API's `WEBHOOK_SECRET`:
+
+```bash
+python3 webhook_emitter.py --url https://api.example.com/webhooks/payments --secret "$WEBHOOK_SECRET"
+curl -H "Authorization: Bearer $API_KEY" https://api.example.com/webhooks/summary
+```
+
+Expect every event stored once, the repeats counted but not applied, and one forged event rejected.
+Locally, use `http://localhost:4000/webhooks/payments`.
+
 ## Deploy
 
 **API (VPS):** point a DNS A record (e.g. `api.example.com`) at the VPS, then:
 
 ```bash
 cd deploy
-cp .env.example .env                           # fill in passwords, domain, Vercel URL
+cp .env.example .env                           # fill in passwords, domain, keys, Vercel URL
 docker compose --profile caddy up -d --build   # or without --profile if the host already runs Caddy
 curl https://api.example.com/health            # {"status":"ok","db":"up",...}
 ```
@@ -80,4 +97,5 @@ curl https://api.example.com/health            # {"status":"ok","db":"up",...}
 **Dashboard (Vercel):** import the repo, set Root Directory to `frontend`, and set
 `NEXT_PUBLIC_API_URL` to the API's HTTPS URL.
 
-Secrets live only in environment variables (`.env` files are git-ignored).
+Secrets live only in environment variables (`.env` files are git-ignored). Reviewers get the API key and the
+webhook secret through the submission portal, never the repo.
