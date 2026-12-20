@@ -8,6 +8,10 @@ import { UploadForm } from "./upload-form";
 
 export const metadata: Metadata = { title: "Imports · Payment reconciliation" };
 
+// The upload Server Action waits while the API imports a whole month (5,000+
+// rows a file); give it longer than a serverless platform's default.
+export const maxDuration = 60;
+
 export default function ImportsPage() {
   return (
     <>
