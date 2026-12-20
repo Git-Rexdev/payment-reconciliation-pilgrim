@@ -4,17 +4,17 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { monthName } from "@/lib/format";
 import type { Period } from "@/lib/types";
 
-/** Switches the month in the URL (?period=2026-11), keeping the other filters. */
+/** Switches the month in the URL (?period=2026-11), keeping the other filters. Hidden with only one month. */
 export function PeriodSelect({ periods, current }: { periods: Period[]; current: string }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   if (periods.length < 2) return null;
   return (
-    <label className="flex items-center gap-2 text-sm text-ink-2">
+    <label className="flex items-center gap-2 text-sm text-muted">
       Month
       <select
-        className="rounded-md border border-hairline bg-surface px-2 py-1.5 text-ink"
+        className="input pr-8 text-ink"
         value={current}
         onChange={(e) => {
           const next = new URLSearchParams(searchParams);

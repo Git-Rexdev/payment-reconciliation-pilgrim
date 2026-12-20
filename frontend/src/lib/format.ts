@@ -20,6 +20,17 @@ export const rupees = (paise: number) => inr.format(paise / 100);
 
 export const num = (n: number) => count.format(n);
 
+/** "92.8%": one decimal, for shares of a whole. */
+export const pct = (part: number, whole: number) => (whole > 0 ? `${((part / whole) * 100).toFixed(1)}%` : "–");
+
+/** Axis ticks in the units finance reads: "₹0", "₹10L", "₹1.5Cr". Takes rupees. */
+export const lakhTick = (rupeesValue: number) => {
+  if (rupeesValue === 0) return "₹0";
+  if (rupeesValue >= 1e7) return `₹${+(rupeesValue / 1e7).toFixed(2)}Cr`;
+  if (rupeesValue >= 1e5) return `₹${+(rupeesValue / 1e5).toFixed(2)}L`;
+  return `₹${+(rupeesValue / 1e3).toFixed(1)}k`;
+};
+
 /** "13 Nov 2026" in IST. */
 export const day = (iso: string | null | undefined) => (iso ? dayFormat.format(new Date(iso)) : "–");
 
