@@ -222,3 +222,51 @@ model BankTransaction {
   @@index([reference])
   @@index([postedOn])
 }
+
+// ---------- gateway webhooks ----------
+
+// One row per verified event. The signed body's `id` is unique, and so is a
+// hash of its content, so a redelivery (same id, or the same event under a new
+// id) only bumps `deliveries`. Rows are never changed by later events: what an
+// event means for a payment is worked out at reconciliation time from all the
+// events, ordered by when they happened, so the order they arrived in can't
+// change the result.
+model WebhookEvent {
+  id             Int       @id @default(autoincrement())
+  eventId        String    @unique
+  // sha256 of type, created_at and data: the same event whatever id it carries
+  fingerprint    String    @unique
+  type           String
+  occurredAt     DateTime? // created_at from the body; null if unreadable
+  receivedAt     DateTime  @default(now())
+  lastReceivedAt DateTime  @default(now())
+  deliveries     Int       @default(1)
+  // Copied out of the payload for search and drill-down.
+  gateway        Gateway?
+  paymentId      String?
+  orderId        String?
+  refundId       String?
+  amountPaise    Int?
+  // Set when the event is genuine but we can't use it (unknown type, missing
+  // field). Kept and acknowledged so the gateway stops retrying; shown to a human.
+  error          String?
+  payload        Json
+
+  @@index([orderId])
+  @@index([paymentId])
+  @@index([occurredAt])
+}
+
+// Requests turned away before they could change anything: no or bad
+// signature, or a signed body we can't read. Nothing from the body is trusted,
+// so only the claimed event id (a header) and a hash of the body are kept.
+model WebhookRejection {
+  id             Int      @id @default(autoincrement())
+  receivedAt     DateTime @default(now())
+  reason         String
+  claimedEventId String?
+  bodySha256     String?
+  bodyBytes      Int
+
+  @@index([receivedAt])
+}

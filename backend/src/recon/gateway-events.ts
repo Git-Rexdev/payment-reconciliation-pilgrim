@@ -51,3 +51,17 @@ export function toGatewayEvent(type: string, createdAt: string, data: WebhookDat
   if (mapping.kind === 'payment') return { kind: 'payment', status: mapping.status, ...base };
   return { kind: 'refund', status: mapping.status, refundId: text(data.refund_id, 'refund_id'), ...base };
 }
+
+/** A webhook request body: {id, type, created_at, data}. Only `id` is checked on arrival. */
+export interface WebhookBody {
+  id: string;
+  type?: unknown;
+  created_at?: unknown;
+  data?: unknown;
+}
+
+/** The engine's view of a webhook body, as received or as stored. Throws like toGatewayEvent. */
+export function eventFromBody(body: WebhookBody): GatewayEventIn {
+  const data = typeof body.data === 'object' && body.data !== null ? (body.data as WebhookData) : {};
+  return toGatewayEvent(String(body.type), String(body.created_at), data);
+}

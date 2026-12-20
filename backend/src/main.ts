@@ -17,7 +17,9 @@ async function bootstrap() {
   });
   app.enableShutdownHooks();
 
-  // 0.0.0.0 so the API is reachable from Caddy inside the Docker network.
-  await app.listen(config.get('PORT', { infer: true }), '0.0.0.0');
+  // No host: Node listens on every interface, IPv6 and IPv4 where it can, so
+  // Caddy reaches it inside Docker and "localhost" (often ::1 first) is fast.
+  // Binding 0.0.0.0 made each request to localhost wait ~2 s on Windows.
+  await app.listen(config.get('PORT', { infer: true }));
 }
 await bootstrap();

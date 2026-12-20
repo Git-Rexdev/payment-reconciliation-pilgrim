@@ -10,6 +10,7 @@ export default defineConfig({
     env: {
       DATABASE_URL: 'postgresql://test:test@localhost:5432/test',
       API_KEY: 'test-key-0123456789abcdef0123',
+      WEBHOOK_SECRET: 'test-webhook-secret-0123',
     },
   },
 });

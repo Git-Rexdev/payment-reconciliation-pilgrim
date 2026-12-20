@@ -7,6 +7,7 @@ import { HealthController } from './health/health.controller.js';
 import { IngestModule } from './ingest/ingest.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ReconModule } from './recon/recon.module.js';
+import { WebhooksModule } from './webhooks/webhooks.module.js';
 
 @Module({
   imports: [
@@ -14,6 +15,7 @@ import { ReconModule } from './recon/recon.module.js';
     PrismaModule,
     IngestModule,
     ReconModule,
+    WebhooksModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ApiKeyGuard }],

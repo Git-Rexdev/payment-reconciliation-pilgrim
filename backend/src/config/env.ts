@@ -12,6 +12,8 @@ const envSchema = z.object({
   CORS_ORIGINS: z.string().default('http://localhost:3000'),
   // Shared key for the dashboard and scripts. Long and random: openssl rand -hex 24
   API_KEY: z.string().min(24, 'must be at least 24 characters (try: openssl rand -hex 24)'),
+  // Shared with the payment gateway, which signs every webhook body with it (HMAC-SHA256).
+  WEBHOOK_SECRET: z.string().min(16, 'must be at least 16 characters (try: openssl rand -hex 24)'),
 });
 
 export type Env = z.infer<typeof envSchema>;
