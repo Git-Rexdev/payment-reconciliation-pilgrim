@@ -1,26 +1,80 @@
 @import "tailwindcss";
 
+/*
+ * Design tokens. Neutral surfaces and inks; one accent (blue) for the money
+ * that arrived; status colours (critical / serious / warning / good) only for
+ * state, always next to a word. Dark values are chosen for the dark surface,
+ * not inverted.
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  color-scheme: light;
+  --plane: #f6f6f5;
+  --surface: #ffffff;
+  --surface-2: #f1f1f0;
+  --ink: #191919;
+  --ink-2: #5f5f5f;
+  --hairline: #e4e4e2;
+  --axis: #c2c2c2;
+  --accent: #257de0;
+  --accent-ink: #1b64be;
+  --track: #e9e9e7;
+  --muted-bar: #a3a3a0;
+  --critical: #dc3c3d;
+  --serious: #f18a59;
+  --warning: #fbb315;
+  --good: #0aac23;
+  --good-ink: #006c10;
+  --critical-ink: #b42828;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    color-scheme: dark;
+    --plane: #0b0b0b;
+    --surface: #191919;
+    --surface-2: #222221;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --hairline: #303030;
+    --axis: #474747;
+    --accent: #338ced;
+    --accent-ink: #6aabf1;
+    --track: #2a2a2a;
+    --muted-bar: #6b6b69;
+    --good-ink: #53c556;
+    --critical-ink: #f07070;
   }
 }
 
+@theme inline {
+  --color-plane: var(--plane);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-hairline: var(--hairline);
+  --color-axis: var(--axis);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-track: var(--track);
+  --color-muted-bar: var(--muted-bar);
+  --color-critical: var(--critical);
+  --color-serious: var(--serious);
+  --color-warning: var(--warning);
+  --color-good: var(--good);
+  --color-good-ink: var(--good-ink);
+  --color-critical-ink: var(--critical-ink);
+  --font-sans: var(--font-geist-sans), system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--plane);
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+/* Columns of figures line up; standalone big numbers keep proportional digits. */
+.figures {
+  font-variant-numeric: tabular-nums;
 }
