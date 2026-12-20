@@ -212,3 +212,23 @@ export interface WebhookRejection {
   bodySha256: string | null;
   bodyBytes: number;
 }
+
+export type AlertStatus = "PENDING" | "SENT" | "FAILED" | "SKIPPED";
+
+export interface Alert {
+  id: number;
+  kind: "EXCEPTIONS_CHANGED" | "WEBHOOKS_REJECTED" | "TEST";
+  status: AlertStatus;
+  summary: string;
+  attempts: number;
+  nextAttemptAt: string;
+  lastError: string | null;
+  createdAt: string;
+  sentAt: string | null;
+}
+
+export interface AlertList {
+  slackConfigured: boolean;
+  byStatus: Array<{ status: AlertStatus; count: number }>;
+  alerts: Alert[];
+}

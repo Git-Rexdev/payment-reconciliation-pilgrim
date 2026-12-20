@@ -8,6 +8,7 @@ const LINKS = [
   { href: "/exceptions", label: "Exceptions" },
   { href: "/imports", label: "Imports" },
   { href: "/webhooks", label: "Webhooks" },
+  { href: "/alerts", label: "Alerts" },
 ] as const;
 
 /** The links with the current page highlighted. Reads the URL, so render it inside <Suspense>. */
