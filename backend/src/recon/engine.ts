@@ -13,6 +13,7 @@ import { DEFAULT_RULES, inferAsOf, inferPeriod } from './rules.js';
 import type {
   CodRemittanceIn,
   DisputeIn,
+  GatewayEventIn,
   OrderIn,
   PaymentIn,
   Period,
@@ -385,13 +386,13 @@ export function reconcile(input: ReconInput, options: ReconOptions = {}): ReconR
     }
 
     // Prepaid.
-    const captured = [...(capturedByOrder.get(order.orderId) ?? [])].sort((a, b) => a.attemptedAt.getTime() - b.attemptedAt.getTime());
+    const captured = [...(capturedByOrder.get(order.orderId) ?? [])].sort((a, b) => a.attemptedAt.getTime() - b.attemptedAt.getTime() || a.paymentId.localeCompare(b.paymentId));
     if (captured.length === 0) {
       if (!STORE_SAYS_PAID.has(order.financialStatus)) continue; // abandoned checkout: nothing expected
       stats.prepaidOrders++;
       ledger.expectedPaise += total;
       ledger.notCollectedPaise += total;
-      const failed = [...(failedByOrder.get(order.orderId) ?? [])].sort((a, b) => b.attemptedAt.getTime() - a.attemptedAt.getTime());
+      const failed = [...(failedByOrder.get(order.orderId) ?? [])].sort((a, b) => b.attemptedAt.getTime() - a.attemptedAt.getTime() || a.paymentId.localeCompare(b.paymentId));
       const gateway = failed[0]?.gateway ?? order.gateway;
       raise('ORDER_PAID_PAYMENT_FAILED', {
         orderId: order.orderId,
@@ -720,19 +721,56 @@ export function reconcile(input: ReconInput, options: ReconOptions = {}): ReconR
 
 type Raise = (type: IssueType, fields: Parameters<typeof makeException>[1]) => void;
 
+type PaymentEvent = Extract<GatewayEventIn, { kind: 'payment' }>;
+type RefundEvent = Extract<GatewayEventIn, { kind: 'refund' }>;
+
+/** Which of two events about the same thing is the gateway's final word. Positive: a wins. */
+type Precedence<E> = (a: E, b: E) => number;
+
+/**
+ * A capture is final: a payment that failed can still be captured late, but a
+ * captured one never fails. Otherwise the latest event wins. The remaining
+ * ties only make the choice the same whatever order the events came in.
+ */
+const paymentPrecedence: Precedence<PaymentEvent> = (a, b) =>
+  Number(a.status === 'CAPTURED') - Number(b.status === 'CAPTURED') ||
+  a.at.getTime() - b.at.getTime() ||
+  a.amountPaise - b.amountPaise ||
+  a.orderId.localeCompare(b.orderId);
+
+/** For refunds the latest event wins (a processed refund can still bounce); on a tie, processed. */
+const refundPrecedence: Precedence<RefundEvent> = (a, b) =>
+  a.at.getTime() - b.at.getTime() ||
+  Number(a.status === 'PROCESSED') - Number(b.status === 'PROCESSED') ||
+  a.amountPaise - b.amountPaise ||
+  a.orderId.localeCompare(b.orderId);
+
+/**
+ * The final word from the webhooks on each payment or refund. It depends only
+ * on which events exist, not on the order they arrived in or how many times
+ * each one did, so messy delivery can't change the reconciliation.
+ */
+function finalEvents<E extends GatewayEventIn>(events: E[], key: (e: E) => string, precedence: Precedence<E>): E[] {
+  const final = new Map<string, E>();
+  for (const e of events) {
+    const k = key(e);
+    const current = final.get(k);
+    if (!current || precedence(e, current) > 0) final.set(k, e);
+  }
+  return [...final.values()].sort((a, b) => key(a).localeCompare(key(b)));
+}
+
 /**
  * One record per payment. The gateway's export is the authority (it carries
  * fees); webhooks fill in payments the export missed (e.g. outside its date
- * window) and are checked against it.
+ * window), and where both exist they are checked against each other.
  */
-function mergePayments(report: PaymentIn[], events: ReconInput['gatewayEvents'], raise: Raise): Map<string, PaymentRecord> {
+function mergePayments(report: PaymentIn[], events: GatewayEventIn[], raise: Raise): Map<string, PaymentRecord> {
   const merged = new Map<string, PaymentRecord>();
   for (const p of report) merged.set(pkey(p.gateway, p.paymentId), { ...p, fromReport: true, fromWebhook: false });
 
-  const paymentEvents = events
-    .filter((e) => e.kind === 'payment')
-    .sort((a, b) => a.at.getTime() - b.at.getTime());
-  for (const e of paymentEvents) {
+  const paymentEvents = events.filter((e): e is PaymentEvent => e.kind === 'payment');
+  for (const e of finalEvents(paymentEvents, (x) => pkey(x.gateway, x.paymentId), paymentPrecedence)) {
     const k = pkey(e.gateway, e.paymentId);
     const status = e.status === 'CAPTURED' ? PaymentStatus.CAPTURED : PaymentStatus.FAILED;
     const existing = merged.get(k);
@@ -752,14 +790,6 @@ function mergePayments(report: PaymentIn[], events: ReconInput['gatewayEvents'],
       continue;
     }
     existing.fromWebhook = true;
-    if (!existing.fromReport) {
-      // Webhook-only: a capture is final, so a later "failed" event can't undo it.
-      if (status === PaymentStatus.CAPTURED) {
-        existing.status = status;
-        existing.amountPaise = e.amountPaise;
-      }
-      continue;
-    }
     if (existing.status !== status || existing.amountPaise !== e.amountPaise || existing.orderRef !== e.orderId) {
       raise('GATEWAY_RECORD_CONFLICT', {
         orderId: existing.orderRef,
@@ -773,17 +803,14 @@ function mergePayments(report: PaymentIn[], events: ReconInput['gatewayEvents'],
 }
 
 /** Refunds from the refunds export, plus any only seen by webhook. Conflicts are raised. */
-function mergeRefunds(report: RefundIn[], events: ReconInput['gatewayEvents'], raise: Raise): RefundIn[] {
+function mergeRefunds(report: RefundIn[], events: GatewayEventIn[], raise: Raise): RefundIn[] {
   const merged = new Map(report.map((r) => [pkey(r.gateway, r.refundId), { ...r }]));
-  const refundEvents = events
-    .filter((e) => e.kind === 'refund')
-    .sort((a, b) => a.at.getTime() - b.at.getTime());
-  for (const e of refundEvents) {
-    const k = pkey(e.gateway, e.refundId);
+  const refundEvents = events.filter((e): e is RefundEvent => e.kind === 'refund');
+  for (const e of finalEvents(refundEvents, (x) => pkey(x.gateway, x.refundId), refundPrecedence)) {
     const status = e.status === 'PROCESSED' ? RefundStatus.PROCESSED : RefundStatus.FAILED;
-    const existing = merged.get(k);
+    const existing = merged.get(pkey(e.gateway, e.refundId));
     if (!existing) {
-      merged.set(k, {
+      merged.set(pkey(e.gateway, e.refundId), {
         refundId: e.refundId,
         gateway: e.gateway,
         orderId: e.orderId,
@@ -792,18 +819,13 @@ function mergeRefunds(report: RefundIn[], events: ReconInput['gatewayEvents'], r
         status,
         createdAt: e.at,
       });
-    } else if (report.some((r) => pkey(r.gateway, r.refundId) === k)) {
-      if (existing.status !== status || existing.amountPaise !== e.amountPaise) {
-        raise('GATEWAY_RECORD_CONFLICT', {
-          orderId: existing.orderId,
-          reference: existing.paymentId,
-          amountPaise: Math.max(existing.amountPaise, e.amountPaise),
-          explanation: `The refunds export says refund ${existing.refundId} was ${existing.status.toLowerCase()} for ${rs(existing.amountPaise)}, but ${GATEWAY_NAME[e.gateway]}'s webhook says ${status.toLowerCase()} for ${rs(e.amountPaise)}.`,
-        });
-      }
-    } else {
-      existing.status = status; // webhook-only: latest event wins
-      existing.amountPaise = e.amountPaise;
+    } else if (existing.status !== status || existing.amountPaise !== e.amountPaise) {
+      raise('GATEWAY_RECORD_CONFLICT', {
+        orderId: existing.orderId,
+        reference: existing.paymentId,
+        amountPaise: Math.max(existing.amountPaise, e.amountPaise),
+        explanation: `The refunds export says refund ${existing.refundId} was ${existing.status.toLowerCase()} for ${rs(existing.amountPaise)}, but ${GATEWAY_NAME[e.gateway]}'s webhook says ${status.toLowerCase()} for ${rs(e.amountPaise)}.`,
+      });
     }
   }
   return [...merged.values()];

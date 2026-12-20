@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { reconcile } from './engine.js';
+import { toExceptionsCsv } from './exceptions-csv.js';
 import { loadInputFromFolder } from './load-files.js';
 
 // The challenge data is kept out of git, so this runs only where it exists.
@@ -67,5 +68,21 @@ describe.skipIf(!existsSync(DATA_DIR))('reconciling November 2026', () => {
     expect(counts.ORDER_PAID_PAYMENT_FAILED).toBe(5 + 22);
     expect(counts.SETTLED_PAYMENT_UNKNOWN).toBe(22);
     expect(withoutWebhooks.tieOut.balanced).toBe(true);
+  });
+
+  it('gives the same answer when the webhooks arrive shuffled, and some twice', () => {
+    // A fixed-seed shuffle (so a failure can be replayed), then every 30th event again.
+    let seed = 7;
+    const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    const messy = [...input.gatewayEvents];
+    for (let i = messy.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [messy[i], messy[j]] = [messy[j]!, messy[i]!];
+    }
+    messy.push(...input.gatewayEvents.filter((_, i) => i % 30 === 0));
+
+    const again = reconcile({ ...input, gatewayEvents: messy });
+    expect(again.waterfall).toEqual(result.waterfall);
+    expect(toExceptionsCsv(again.exceptions)).toBe(toExceptionsCsv(result.exceptions));
   });
 });

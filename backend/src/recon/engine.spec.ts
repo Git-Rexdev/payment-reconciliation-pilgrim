@@ -300,6 +300,47 @@ describe('reconcile', () => {
       const result = run(build);
       expect(types(result).sort()).toEqual(['ORDER_PAID_PAYMENT_FAILED', 'SETTLED_PAYMENT_UNKNOWN']);
     });
+
+    const failed = (at: string) => ({ ...capturedEvent(early), status: 'FAILED' as const, at: ist(at) });
+
+    it('take a late capture over an earlier failure, in whichever order they arrive', () => {
+      for (const events of [
+        [failed('2026-11-01T00:59:30'), capturedEvent(early)],
+        [capturedEvent(early), failed('2026-11-01T00:59:30')],
+      ]) {
+        const result = run((i) => {
+          build(i);
+          i.gatewayEvents.push(...events);
+        });
+        expect(result.exceptions).toEqual([]);
+      }
+    });
+
+    it('never let a "failed" event undo a capture, even one stamped later', () => {
+      const result = run((i) => {
+        build(i);
+        i.gatewayEvents.push(failed('2026-11-01T02:00:00'), capturedEvent(early));
+      });
+      expect(result.exceptions).toEqual([]);
+    });
+
+    it('check only the final word against the export, not each event on the way', () => {
+      const result = run((i) => {
+        build(i);
+        i.payments.push(early); // the export says captured
+        i.gatewayEvents.push(failed('2026-11-01T00:59:30'), capturedEvent(early));
+      });
+      expect(result.exceptions).toEqual([]);
+    });
+
+    it('flag an export and a webhook that disagree on the amount', () => {
+      const result = run((i) => {
+        build(i);
+        i.payments.push(early);
+        i.gatewayEvents.push({ ...capturedEvent(early), amountPaise: early.amountPaise + 100 });
+      });
+      expect(types(result)).toEqual(['GATEWAY_RECORD_CONFLICT']);
+    });
   });
 
   describe('periods', () => {

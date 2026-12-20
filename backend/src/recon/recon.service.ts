@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { reconcile, type ReconResult } from './engine.js';
+import { eventFromBody, type WebhookBody } from './gateway-events.js';
 import { ISSUE_TYPES, type IssueType, type ReconException, type Severity } from './issues.js';
 import { periodFor, periodsWithOrders } from './rules.js';
 import type { ReconInput } from './types.js';
@@ -13,8 +14,8 @@ export interface ExceptionFilter {
 
 /**
  * Runs the engine over what's in the database. The result is cached per
- * period until the data changes (a new import), because the dashboard asks
- * for the summary and the exception list separately.
+ * period until the data changes (a new import or a new webhook event),
+ * because the dashboard asks for the summary and the exception list separately.
  */
 @Injectable()
 export class ReconService {
@@ -63,15 +64,21 @@ export class ReconService {
     );
   }
 
-  /** Changes whenever new data lands, so cached results are never stale. */
+  /**
+   * Changes whenever new data lands, so cached results are never stale. A
+   * repeated webhook adds no row, so it doesn't force a re-run.
+   */
   private async dataVersion(): Promise<string> {
-    const latest = await this.prisma.importFile.aggregate({ _max: { id: true } });
-    return `import:${latest._max.id ?? 0}`;
+    const [file, event] = await Promise.all([
+      this.prisma.importFile.aggregate({ _max: { id: true } }),
+      this.prisma.webhookEvent.aggregate({ _max: { id: true } }),
+    ]);
+    return `import:${file._max.id ?? 0}:webhook:${event._max.id ?? 0}`;
   }
 
   private async loadInput(): Promise<ReconInput> {
     const p = this.prisma;
-    const [orders, payments, refunds, disputes, settlementLines, codRemittances, bankTransactions] = await Promise.all([
+    const [orders, payments, refunds, disputes, settlementLines, codRemittances, bankTransactions, webhooks] = await Promise.all([
       p.order.findMany({
         select: { orderId: true, placedAt: true, totalPaise: true, paymentMethod: true, gateway: true, financialStatus: true, deliveryStatus: true, deliveredAt: true },
       }),
@@ -95,9 +102,12 @@ export class ReconService {
         select: { postedOn: true, narration: true, creditPaise: true, debitPaise: true, reference: true },
         orderBy: { id: 'asc' },
       }),
+      // Verified events only (forged ones are never stored); unusable ones are skipped.
+      p.webhookEvent.findMany({ where: { error: null }, select: { payload: true }, orderBy: { id: 'asc' } }),
     ]);
-    // Webhook events are added in the next step (verified gateway webhooks).
-    return { orders, payments, refunds, disputes, settlementLines, codRemittances, bankTransactions, gatewayEvents: [] };
+    // The same conversion as on arrival and in file mode, so all three agree.
+    const gatewayEvents = webhooks.map((w) => eventFromBody(w.payload as unknown as WebhookBody));
+    return { orders, payments, refunds, disputes, settlementLines, codRemittances, bankTransactions, gatewayEvents };
   }
 }
 
