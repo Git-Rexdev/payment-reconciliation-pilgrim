@@ -6,6 +6,14 @@ any time what should have come in, what did, what is still on its way, and every
 
 See [BUILD_LOG.md](BUILD_LOG.md) for how it works and why it was built this way.
 
+## Trying it
+
+1. Open the dashboard and sign in with the API key (given in the submission portal).
+2. **Imports:** upload the month's CSV files, all at once or one by one. Each file's type is recognised from its columns, so the names don't matter.
+3. **Overview:** what should have come in, what did, what's still on its way, and whether the bank ties out.
+4. **Exceptions:** the prioritised list. Click an order id to see every record about it with the file and line it came from, or download `exceptions.csv`.
+5. **Webhooks:** replay the gateway's events against the API with the webhook secret (see [Webhooks](#webhooks)). The Webhooks page shows them arrive, and the Alerts page what was posted to Slack.
+
 ## Layout
 
 | Folder | What | Runs on |

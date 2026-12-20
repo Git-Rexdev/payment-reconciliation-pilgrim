@@ -1,19 +1,32 @@
 # Build log
 
-> Draft: kept up to date as the build goes. Sections marked _TODO_ are filled in as each step lands.
-
 ## The problem, and who it's for
 
-_TODO (step 6): in my own words._
+The brand's money comes in three ways: two payment gateways that pay out a day or two later in batches, net of their fees, GST, refunds and chargebacks; and couriers that hand over cash-on-delivery money a week or more later, sometimes short. Finance has to show that every order was paid, every rupee reached the bank and every refund reached the customer. Today that's a month-end spreadsheet exercise, so a payout that never arrived or a customer charged twice is found weeks late, or never.
+
+I designed for the person in finance who closes the month. They aren't an engineer and shouldn't have to trust a black box, so the system:
+
+- gives one set of totals that ties out to the paisa (expected = received + in transit + explained exceptions), where "received" means the bank statement shows it;
+- lists what's wrong in priority order, money at risk first, each with one plain sentence and the file and line that prove it;
+- tells them as soon as something changes (gateway webhooks as they happen, Slack alerts), instead of at month end;
+- works on next month's files without anyone touching the code.
 
 ## How the system works
 
 ```
-CSV upload ──► Parsers (paise + IST) ──► Postgres ◄── Gateway webhooks (HMAC-verified, de-duplicated)
-                                            │
-                                  Reconciliation engine (pure function)
-                                            │
-                 Dashboard · exceptions.csv · Slack alerts
+ Finance ──browser──► Dashboard (Next.js on Vercel; keeps the API key on its server)
+                          │ HTTPS + API key
+                          ▼
+ CSV exports ──upload──► API (NestJS on a VPS, behind Caddy) ◄── Gateway webhooks
+                          │ parse: paise, IST                 │ verify HMAC, store once
+                          ▼                                   ▼
+                        PostgreSQL: source rows (with file and line), webhook events, alert outbox
+                          │
+                        Reconciliation engine (one pure function; the CLI runs it on a folder too)
+                          │
+          ┌───────────────┼────────────────────────┐
+   summary, exceptions,   exceptions.csv       Slack alerts (outbox → incoming webhook, retried)
+   order trails
 ```
 
 ### Following the money
@@ -63,6 +76,15 @@ Finance shouldn't have to open the dashboard to learn something went wrong, so t
 ### Dashboard
 
 A Next.js app with six pages: an overview (received against expected, where the money went, the bank tie-out, exceptions by type, webhook health), the exception list with filters and the CSV download, an order page, imports, webhooks, and Slack alerts with their delivery status. The order page is where "why does the system think so" gets answered: every record about the order (store row, payment attempts, refunds, disputes, payout lines, the payout's bank credit, COD remittance, webhook events) with the file and line it came from, next to the exception's explanation. For example, PG101533's payment is in no export, but its webhook and payout line are there, and the payout's bank credit matches to the paisa.
+
+## Assumptions where the brief is silent
+
+- **A month is the orders placed in it** (IST calendar month). Money for them that arrives the following month still counts towards that month.
+- **What's expected:** prepaid orders the store marks paid, plus COD orders that were delivered. An undelivered COD order owes nothing, and neither do zero-value replacement orders.
+- **"Today" is the last date the files cover**, not the clock, so the same files give the same answer next week.
+- **Normal timings come from the data:** every November payout matched Razorpay paying out 2 days after capture and Cashfree 1 day after, and couriers remitted within 10 days of delivery. On top of that: 2 days' grace for payouts and 1 for the bank. Each is one constant in `backend/src/recon/rules.ts`.
+- **A refund reached the customer** when the gateway marks it processed and deducts it from a payout. The customer's bank isn't visible, so a processed refund that's never deducted is flagged for checking.
+- **A duplicate charge that was refunded is resolved**, not an exception; it still shows in the totals.
 
 ## Key decisions
 
@@ -176,6 +198,10 @@ A small local server stood in for Slack, answering with scripted failures, and c
 | Retrying a sent alert, or one that doesn't exist | 409 and 404 |
 | Exception data with `<`, `&` or a claimed event id like `<!channel>` | Escaped, so it can't add links or mentions (unit test) |
 
+### A different month
+
+To rehearse the interview's new files, I shifted every date in the November files (all seven date formats, and the webhook log) and ran the CLI on the copies. Back 61 days to September, which also has 30 days: the same 53 exceptions, row for row, tied out to the paisa, with "today" on 9 Oct. Forward 30 days to December, which has 31: tied out, with "today" in 2027. It shows 18 more rows, for 9 payments the shift moves onto 31 December whose orders the shifted store file doesn't contain (unknown order, and never paid out). That's right for that data: a real December export would include those orders.
+
 Implemented and tested, though November has none: a payout line differing from its payment, a payout including an unknown payment, unexplained deductions, a refund the gateway never deducted, export and webhook disagreeing, COD collected differing from the order total, COD remittance missing or short in the bank, a won dispute still deducted, and an unexplained bank credit.
 
 ## What didn't work, and where I corrected the AI
@@ -203,8 +229,12 @@ Implemented and tested, though November has none: a payout line differing from i
 - **A Slack message can be posted twice** if the API dies between Slack accepting it and the database recording that (at-least-once delivery). Slack's incoming webhooks have no idempotency key to prevent it.
 - **The seed script and the API are separate processes.** While the script is importing, a check in the running API (triggered by a webhook) could see half the files. The API holds off its own checks during its own imports, but not the script's. Next: record running imports in the database.
 - **Every change goes to one channel.** Next: route high-severity exceptions to a channel that pages someone, and the rest to a daily summary.
-
-_More in step 6._
+- **Exceptions have no workflow.** Finance can't mark one as being handled, assign it or add a note; the list is worked out from the data each time. Next: a status per exception, keyed by its id, which already stays the same across runs (the Slack alerts rely on that).
+- **One shared API key.** There are no user accounts, roles or record of who uploaded what. Next: sign-in per person and an audit trail on imports.
+- **The timing rules are constants.** If a gateway moved from paying out in 2 days to 3, its payments would show as never paid out until the constant changed. Next: measure each gateway's delay from the month's own payouts, and flag a change.
+- **Bank references are read from the narration** (`NEFT/<UTR>/...`). A bank that writes narrations differently needs a new pattern. Until then its payouts show as missing from the bank, so the problem is loud, not silent.
+- **Uploads pass through Vercel**, which accepts up to 4.5 MB per request (November's nine files are 1.4 MB). A bigger month has to be uploaded in parts, or sent to the API directly.
+- **No automated frontend tests.** The dashboard was checked by driving it in headless Chrome: sign-in, upload, filters, the CSV download, and the alerts page's test and retry.
 
 ## Running cost
 
@@ -213,4 +243,5 @@ _More in step 6._
 | Vercel (dashboard) | Free tier |
 | VPS (API + Postgres) | Existing VPS, no extra cost |
 | Slack incoming webhook | Free |
+| Per reconciliation run | Nothing: it runs inside the API (about 1 s for a month), with no paid API calls |
 | **Total per month** | **₹0** extra |
