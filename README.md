@@ -21,7 +21,7 @@ Requirements: Node 24, a PostgreSQL database.
 ```bash
 # backend (http://localhost:4000)
 cd backend
-cp .env.example .env          # set DATABASE_URL, API_KEY and WEBHOOK_SECRET
+cp .env.example .env          # set DATABASE_URL, API_KEY and WEBHOOK_SECRET (SLACK_WEBHOOK_URL optional)
 npm install
 npx prisma migrate deploy     # create the tables
 npm run seed -- ../02-payment-reconciliation/data   # load a folder of CSVs
@@ -65,6 +65,9 @@ The webhook receiver instead checks the gateway's signature.
 | GET | `/webhooks/summary` | Events stored, repeated deliveries, late arrivals, rejected requests |
 | GET | `/webhooks/events?q=&type=&limit=` | Latest events; `q` is an order, payment, refund or event id |
 | GET | `/webhooks/rejections` | Latest rejected requests (forged or malformed) |
+| GET | `/alerts?limit=` | Latest Slack alerts with their delivery status, and whether Slack is set up |
+| POST | `/alerts/test` | Queue a test message to check the Slack webhook |
+| POST | `/alerts/:id/retry` | Queue a failed or unsent alert again |
 
 ```bash
 curl -H "Authorization: Bearer $API_KEY" \
@@ -86,6 +89,23 @@ curl -H "Authorization: Bearer $API_KEY" https://api.example.com/webhooks/summar
 Expect every event stored once, the repeats counted but not applied, and one forged event rejected.
 Locally, use `http://localhost:4000/webhooks/payments`.
 
+### Slack alerts
+
+The API posts to a Slack channel when:
+
+- **a month's exceptions change**: new ones (with the most urgent listed and linked to the dashboard), and alerted ones that newer data has cleared. Checked 1 s after an import, 30 s after a burst of webhooks goes quiet (at most every 10 minutes during a steady stream), and at startup;
+- **webhook requests are turned away** (forged or malformed), grouped per burst.
+
+Each exception is reported once. Alerts are saved in the database first, then sent; if Slack is down or rate-limiting, they're retried with a growing delay for about an hour, and the dashboard's Alerts page shows each one's status.
+
+To set it up, create a Slack app with an incoming webhook (https://api.slack.com/messaging/webhooks), put its URL in `SLACK_WEBHOOK_URL`, and set `DASHBOARD_URL` so messages link to the dashboard. Then send a test message from the Alerts page, or:
+
+```bash
+curl -X POST -H "Authorization: Bearer $API_KEY" https://api.example.com/alerts/test
+```
+
+Without `SLACK_WEBHOOK_URL`, alerts are still recorded and shown on the dashboard, marked "not sent".
+
 ## Dashboard
 
 Sign in with the API key. It is kept in an httpOnly cookie, and only the dashboard's server sends it to the API.
@@ -97,6 +117,7 @@ Sign in with the API key. It is kept in an httpOnly cookie, and only the dashboa
 | Order (click any order id) | Every record about that order, each with its source file and line, and why it was flagged |
 | Imports | Upload CSVs (type detected from columns), what's loaded, recent imports |
 | Webhooks | Events stored, repeats, late arrivals, rejected requests, searchable event log |
+| Alerts | Slack alerts with their delivery status, a test message, and a retry for failed ones |
 
 ## Deploy
 
@@ -104,7 +125,7 @@ Sign in with the API key. It is kept in an httpOnly cookie, and only the dashboa
 
 ```bash
 cd deploy
-cp .env.example .env                           # fill in passwords, domain, keys, Vercel URL
+cp .env.example .env                           # fill in passwords, domain, keys, Vercel URL, Slack webhook URL
 docker compose --profile caddy up -d --build   # or without --profile if the host already runs Caddy
 curl https://api.example.com/health            # {"status":"ok","db":"up",...}
 ```
@@ -113,5 +134,5 @@ curl https://api.example.com/health            # {"status":"ok","db":"up",...}
 `API_URL` to the API's HTTPS URL. Only the dashboard's server calls the API, so the browser never
 needs to reach it and no CORS setting is involved.
 
-Secrets live only in environment variables (`.env` files are git-ignored). Reviewers get the API key and the
-webhook secret through the submission portal, never the repo.
+Secrets live only in environment variables (`.env` files are git-ignored): the API key, the webhook secret and
+the Slack webhook URL. Reviewers get the API key and the webhook secret through the submission portal, never the repo.

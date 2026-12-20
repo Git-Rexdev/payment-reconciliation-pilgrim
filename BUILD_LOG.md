@@ -51,9 +51,18 @@ Events are never applied on arrival. The engine reads the stored set and works o
 
 The webhooks are what tie 22 early-1-November payouts to their orders (the Razorpay export misses those payments), and they show captures the same day, before any month-end file.
 
+### Slack alerts
+
+Finance shouldn't have to open the dashboard to learn something went wrong, so the API posts to Slack when a month's exception list changes and when a webhook is turned away.
+
+- **What changed, not what exists.** After an import, after a burst of webhooks, and at startup, the API reconciles each month and compares the exceptions with the ones already alerted (kept in a table, by the exception's stable id). New ones are posted, the most urgent ten with their explanation and links to the order pages. Alerted ones that have disappeared are posted as cleared, because newer data explained them. This matters on the November data: the files alone show 97 exceptions, and the webhooks then clear 44 of them (the 22 payments missing from the Razorpay export, and their 22 payout lines), so Slack says "97 new", then "44 cleared, 53 still open", and never shows a stale picture.
+- **Wait for webhooks to settle.** Events arrive in bursts and out of order; a check in the middle of a burst could raise an exception whose explaining event is a few seconds away. The check runs 30 s after the last new event (and at least every 10 minutes during a steady stream). On the November replay that is one check, 30 s after the emitter finishes.
+- **Never in the request path.** The check and the sending happen in the background, so a slow or broken Slack can't hold up an import or a webhook. An alert is first written to the `Alert` table (an outbox), in the same transaction that records which exceptions or rejections it reports, so nothing is reported twice or lost if Slack is down. A sender posts due alerts oldest first, one a second (Slack's limit).
+- **Retries.** A 5xx, a timeout (10 s) or a 429 is tried again after 30 s, 1, 2, 4… minutes, up to an hour in all, and never sooner than Slack's `Retry-After`. Any other 4xx (revoked webhook, archived channel, bad payload) can't be fixed by retrying, so the alert is marked failed at once, with Slack's answer, and can be retried from the dashboard once the URL is fixed.
+
 ### Dashboard
 
-A Next.js app with five pages: an overview (received against expected, where the money went, the bank tie-out, exceptions by type, webhook health), the exception list with filters and the CSV download, an order page, imports and webhooks. The order page is where "why does the system think so" gets answered: every record about the order (store row, payment attempts, refunds, disputes, payout lines, the payout's bank credit, COD remittance, webhook events) with the file and line it came from, next to the exception's explanation. For example, PG101533's payment is in no export, but its webhook and payout line are there, and the payout's bank credit matches to the paisa.
+A Next.js app with six pages: an overview (received against expected, where the money went, the bank tie-out, exceptions by type, webhook health), the exception list with filters and the CSV download, an order page, imports, webhooks, and Slack alerts with their delivery status. The order page is where "why does the system think so" gets answered: every record about the order (store row, payment attempts, refunds, disputes, payout lines, the payout's bank credit, COD remittance, webhook events) with the file and line it came from, next to the exception's explanation. For example, PG101533's payment is in no export, but its webhook and payout line are there, and the payout's bank credit matches to the paisa.
 
 ## Key decisions
 
@@ -86,6 +95,11 @@ A Next.js app with five pages: an overview (received against expected, where the
 | Out-of-order webhooks | Update a payment's state on arrival; keep every event and decide at reconciliation time | Keep every event; the engine derives each payment's final state from all of them, ordered by event time. Arrival order can't change the answer, and a mistaken rule can be fixed without losing data |
 | Genuine but unusable webhooks (unknown type, missing field) | 4xx; store and acknowledge | Store with the error, answer 200, and leave it out of reconciliation. A 4xx would be retried for ever, and the event is kept for a human to look at |
 | Replay window on webhooks | Reject events older than a few minutes; don't | Don't: the body's `created_at` is when the payment happened, not when the request was sent, and the emitter replays a whole month. A replayed genuine request is harmless anyway: it's a repeat, so only a counter moves |
+| What to alert on | Every exception; a daily digest; changes to the exception list | Changes: one message per month whenever its list changes, with new and cleared exceptions. Each exception is reported once, and the channel never says something the dashboard no longer does |
+| When to check for changes | After every webhook; on a timer; after imports and once webhooks settle | After an import (1 s), 30 s after the last new webhook (at most 10 minutes apart during a steady stream), and at startup. Checking after each of 3,600 events would re-run reconciliation thousands of times and catch out-of-order events half-way |
+| Delivering to Slack | Post during the request; `@nestjs/outbox`; an outbox table and sender written by hand | An `Alert` table and a sender of about 100 lines. `@nestjs/outbox` supports Prisma transactions, but keeps its own schema outside Prisma Migrate (another deploy step), and its docs don't mention honouring Slack's `Retry-After`. The dashboard also needs each alert's status and last error, which my table has anyway |
+| Delivery guarantee | At most once; at least once | At least once: an alert is claimed before it's posted (so two senders can't both post it), and if the process dies after Slack accepted it but before it's marked sent, it's posted again after 70 s. A repeated Slack message is better than a lost one |
+| Slack not configured | Refuse to start; skip alerts; record them as not sent | Record them as not sent: the API runs without Slack (locally, in tests), and the dashboard still shows what would have been posted |
 
 ## Cases handled
 
@@ -148,6 +162,20 @@ Also handled, and deliberately **not** flagged:
 
 After the replay the database gives the same answer as the files: 53 exceptions, tied out to the paisa, and `/recon/exceptions.csv` is byte-identical to `output/exceptions.csv`. A test shuffles the real events and repeats every 30th; the exceptions are unchanged.
 
+### Slack alerts (API against a fake Slack server)
+
+A small local server stood in for Slack, answering with scripted failures, and checked every message against Slack's limits (50 blocks, 3,000 characters a section, 150 a header).
+
+| Case | Result |
+|---|---|
+| Slack answers 503, then 429 with `Retry-After` | Test message retried after 30 s, then 60 s; posted on the third try |
+| November files uploaded (no webhooks yet) | One message: 97 new exceptions, the 10 most urgent listed |
+| The same files uploaded again, and the API restarted | No message: nothing changed |
+| `webhook_emitter.py` replay | One message for the forged event; one 30 s after the replay ended: 44 exceptions cleared, 53 still open |
+| Slack answers 404 (webhook revoked) | Marked failed at once with Slack's answer; "Try again" on the dashboard posted it |
+| Retrying a sent alert, or one that doesn't exist | 409 and 404 |
+| Exception data with `<`, `&` or a claimed event id like `<!channel>` | Escaped, so it can't add links or mentions (unit test) |
+
 Implemented and tested, though November has none: a payout line differing from its payment, a payout including an unknown payment, unexplained deductions, a refund the gateway never deducted, export and webhook disagreeing, COD collected differing from the order total, COD remittance missing or short in the bank, a won dispute still deducted, and an unexplained bank credit.
 
 ## What didn't work, and where I corrected the AI
@@ -164,12 +192,17 @@ Implemented and tested, though November has none: a payout line differing from i
 - My first "arrived out of order" count said 287 of the first 300 events. The emitter had delivered one repeat of a 30 Nov event early, and the count flagged every event after it. It now counts the fewest events that must be moved to restore time order (a longest-increasing-subsequence calculation), which gives 1 in that case.
 - The first dashboard build failed: with Cache Components, anything that reads the request (here, the nav bar's "current page" highlight reading the URL) must sit inside a `<Suspense>` boundary. The highlight is now its own small component, with the plain links as its fallback.
 - `prisma migrate dev` failed against the local Prisma Postgres server (P3005, "schema not empty"), because that server uses the same database as its shadow copy. The migration was generated with `prisma migrate diff` from the old and new schema instead, and checked with `migrate deploy` on an empty database.
+- The first version of the alerts only reported new exceptions. Uploading November's files before replaying its webhooks posted "97 new exceptions", and the 44 that the webhooks then explained were never retracted, so Slack would have kept saying the store had 97 problems while the dashboard said 53. Alerts now report cleared exceptions as well.
+- A startup check failed with "Unable to start a transaction in the given time" while an import was running: Prisma waits 2 s for a free database connection by default, and the local Prisma Postgres server serves one connection at a time. Alert transactions now wait up to 10 s, and a failed check is tried again a minute later rather than waiting for the next trigger.
 
 ## What's missing or fragile, and what's next
 
 - **Rejected webhooks are logged without a limit.** Someone flooding the endpoint with bad signatures fills the rejections table. Next: rate-limit the route in Caddy.
 - **Rotating the webhook secret** means changing `WEBHOOK_SECRET` and restarting, with a short gap where the old and new secrets don't both work. Next: accept a list of secrets during the change-over.
 - **The dashboard re-runs reconciliation** (about 1 s) after every new webhook. That's fine at this volume; with many events per minute it should re-run on a timer instead.
+- **A Slack message can be posted twice** if the API dies between Slack accepting it and the database recording that (at-least-once delivery). Slack's incoming webhooks have no idempotency key to prevent it.
+- **The seed script and the API are separate processes.** While the script is importing, a check in the running API (triggered by a webhook) could see half the files. The API holds off its own checks during its own imports, but not the script's. Next: record running imports in the database.
+- **Every change goes to one channel.** Next: route high-severity exceptions to a channel that pages someone, and the rest to a daily summary.
 
 _More in step 6._
 
